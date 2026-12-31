@@ -248,7 +248,7 @@ async function create(){
   const host=$('host').value.trim(),start=Number($('start').value),salary=Number($('salary').value);
   if(!host)return toast('Escribe tu nombre.');
   if(!Number.isInteger(start)||!Number.isInteger(salary)||start<=0||salary<0)return toast('Revisa las cantidades: deben ser números enteros.');
-  const room={game:$('game').value,start,salary,mode:$('mode').value,bankPlays:$('role').value==='both',bank:uid,status:'lobby',last:now(),players:{[uid]:{name:host,bal:start,out:false,n:Date.now()}}};
+  const room={start,salary,mode:$('mode').value,bankPlays:$('role').value==='both',bank:uid,status:'lobby',last:now(),players:{[uid]:{name:host,bal:start,out:false,n:Date.now()}}};
   run(async()=>{
     const abc='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
     const c=Array.from({length:5},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
@@ -290,7 +290,6 @@ cargando:()=>[`<h1>Banco de mesa</h1><p class="${fail?'warn':'muted'}">${fail?es
 inicio:()=>[`<h1>Banco de mesa</h1><p class="muted">El dinero de Turista y Monopoly, sin billetes.</p>${btn('go','Crear partida','p','data-v="crear"')}${btn('go','Unirme a una partida','','data-v="unirme"')}`],
 crear:()=>[`<h1>Crear partida</h1><section class="card">
 <label>Tu nombre<input id="host" maxlength="14"></label>
-<label>Juego<select id="game"><option>Monopoly</option><option>Turista</option></select></label>
 <div class="row"><label>Dinero inicial<input id="start" type="number" inputmode="numeric" value="1500"></label><label>Pago por salida<input id="salary" type="number" inputmode="numeric" value="200"></label></div>
 <label>Tu papel<select id="role"><option value="both">Banco y jugador</option><option value="bank">Solo banco</option></select></label>
 <label>Si a alguien no le alcanza<select id="mode"><option value="deuda">Queda en deuda (se cobra sola)</option><option value="bloquear">Bloquear el pago</option></select></label>
@@ -299,7 +298,7 @@ unirme:()=>[`<h1>Unirme</h1><section class="card">
 <label>Código de la partida<input id="code" maxlength="5" autocapitalize="characters" value="${esc(linkCode)}"></label>
 <label>Tu nombre<input id="nm" maxlength="14"></label></section>${btn('join','Entrar','p')}${btn('go','Volver','','data-v="inicio"')}`],
 sala:()=>[
-  `<h1>Sala de espera</h1><section class="card"><span class="muted">${esc(G.game)}. Código de la partida</span><div class="big code">${code}</div><div id="qr"></div><span class="muted">Escanea el QR o abre la app y escribe el código. La sala se borra tras 24 horas sin movimientos.</span></section>`,
+  `<h1>Sala de espera</h1><section class="card"><span class="muted">Código de la partida</span><div class="big code">${code}</div><div id="qr"></div><span class="muted">Escanea el QR o abre la app y escribe el código. La sala se borra tras 24 horas sin movimientos.</span></section>`,
   `<section class="card"><h2>Jugadores conectados</h2>${ids(G).map(i=>`<div class="li"><span>${esc(G.players[i].name)}</span><span class="muted">${i===G.bank?(G.bankPlays?'Banco y jugador':'Banco'):'Jugador'}</span></div>`).join('')}</section>`,
   G.bank===uid?btn('begin','Empezar','p')+btn('close','Cerrar sala para todos','d'):'<p class="muted">Esperando a que el banco empiece.</p>',
   btn('leave','Salir','d')],
