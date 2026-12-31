@@ -66,6 +66,25 @@ let db,uid,ref,G,code='',view='cargando',fail='',online=false,busy=false,tab='cu
 
 function toast(t){const e=$('toast');e.textContent=t;e.hidden=false;clearTimeout(timer);timer=setTimeout(()=>e.hidden=true,3500)}
 
+/* Las salas sin movimientos durante este tiempo se borran */
+const VIDA=24*60*60*1000;
+let skew=0;
+const now=()=>Date.now()+skew;
+const lastUse=g=>g.last||Math.max(0,...Object.values(g.players||{}).map(p=>p.n||0));
+const mine={get(){try{return JSON.parse(localStorage.getItem('mias'))||[]}catch(e){return []}},set(v){try{localStorage.setItem('mias',JSON.stringify(v))}catch(e){}}};
+/* Devuelve la sala si sigue vigente; si venció, la borra */
+async function fetchRoom(c){
+  const r=db.ref('rooms/'+c),room=(await r.once('value')).val();
+  if(!room||now()-lastUse(room)<=VIDA)return room;
+  await r.transaction(cur=>cur&&now()-lastUse(cur)<=VIDA?undefined:null,undefined,false);
+  return null;
+}
+async function cleanUp(){
+  for(const c of mine.get()){
+    try{if(!await fetchRoom(c))mine.set(mine.get().filter(x=>x!==c))}catch(e){}
+  }
+}
+
 /* Reglas del dinero. g es una copia de la partida. */
 function norm(g){
   g.players=g.players||{};
@@ -115,6 +134,7 @@ async function change(fn,{undoable=false,bankOnly=false}={}){
     const before=JSON.stringify({players:g.players,debts:g.debts,log:g.log});
     err=fn(g);
     if(err)return;
+    g.last=now();
     if(undoable)g.undo=g.undo.concat(before).slice(-5);
     return g;
   },undefined,false);
@@ -142,7 +162,7 @@ function watch(c){
   code=c;ref=db.ref('rooms/'+c);
   ref.on('value',s=>{
     const v=s.val();
-    if(!v)return;
+    if(!v){if(G){leave();toast('El banco cerró la sala.')}return}
     G=norm(v);
     if(!G.players[uid])return;
     store.set(code);
@@ -152,16 +172,27 @@ function watch(c){
 }
 function leave(){if(ref)ref.off();ref=null;G=null;store.set(null);view='inicio';render()}
 
+async function closeRoom(){
+  let err;
+  const res=await ref.transaction(cur=>{
+    err=undefined;
+    if(cur&&cur.bank!==uid){err='Ya no eres el banco.';return}
+    return null;
+  },undefined,false);
+  if(!err&&!res.committed)err='No se pudo cerrar. Intenta de nuevo.';
+  return err;
+}
 async function create(){
   const host=$('host').value.trim(),start=Number($('start').value),salary=Number($('salary').value);
   if(!host)return toast('Escribe tu nombre.');
   if(!Number.isInteger(start)||!Number.isInteger(salary)||start<=0||salary<0)return toast('Revisa las cantidades: deben ser números enteros.');
-  const room={game:$('game').value,start,salary,mode:$('mode').value,bankPlays:$('role').value==='both',bank:uid,status:'lobby',players:{[uid]:{name:host,bal:start,out:false,n:Date.now()}}};
+  const room={game:$('game').value,start,salary,mode:$('mode').value,bankPlays:$('role').value==='both',bank:uid,status:'lobby',last:now(),players:{[uid]:{name:host,bal:start,out:false,n:Date.now()}}};
   run(async()=>{
     const abc='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
     const c=Array.from({length:5},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
     const res=await db.ref('rooms/'+c).transaction(cur=>cur===null?room:undefined,undefined,false);
     if(!res.committed)return 'No se pudo crear. Intenta de nuevo.';
+    mine.set(mine.get().concat(c));
     watch(c);
   });
 }
@@ -169,8 +200,7 @@ function join(){
   const c=$('code').value.trim().toUpperCase(),n=$('nm').value.trim();
   if(!/^[A-Z0-9]{5}$/.test(c))return toast('El código tiene 5 letras o números.');
   run(async()=>{
-    const r=db.ref('rooms/'+c);
-    const room=(await r.once('value')).val();
+    const room=await fetchRoom(c);
     if(!room)return 'Ese código no existe. Revísalo.';
     const mine=room.players&&room.players[uid];
     if(!mine&&!n)return 'Escribe tu nombre.';
@@ -207,9 +237,9 @@ unirme:()=>[`<h1>Unirme</h1><section class="card">
 <label>Código de la partida<input id="code" maxlength="5" autocapitalize="characters" value="${esc(linkCode)}"></label>
 <label>Tu nombre<input id="nm" maxlength="14"></label></section>${btn('join','Entrar','p')}${btn('go','Volver','','data-v="inicio"')}`],
 sala:()=>[
-  `<h1>Sala de espera</h1><section class="card"><span class="muted">${esc(G.game)}. Código de la partida</span><div class="big code">${code}</div><div id="qr"></div><span class="muted">Escanea el QR o abre la app y escribe el código.</span></section>`,
+  `<h1>Sala de espera</h1><section class="card"><span class="muted">${esc(G.game)}. Código de la partida</span><div class="big code">${code}</div><div id="qr"></div><span class="muted">Escanea el QR o abre la app y escribe el código. La sala se borra tras 24 horas sin movimientos.</span></section>`,
   `<section class="card"><h2>Jugadores conectados</h2>${ids(G).map(i=>`<div class="li"><span>${esc(G.players[i].name)}</span><span class="muted">${i===G.bank?(G.bankPlays?'Banco y jugador':'Banco'):'Jugador'}</span></div>`).join('')}</section>`,
-  G.bank===uid?btn('begin','Empezar','p'):'<p class="muted">Esperando a que el banco empiece.</p>',
+  G.bank===uid?btn('begin','Empezar','p')+btn('close','Cerrar sala para todos','d'):'<p class="muted">Esperando a que el banco empiece.</p>',
   btn('leave','Salir','d')],
 juego(){
   const p=G.players[uid],isBank=uid===G.bank;
@@ -227,7 +257,7 @@ juego(){
       list.length?`<section class="card"><h2>Banco</h2><label>Jugador<select id="to">${opts(list)}</select></label>${amountBox()}
 <div class="row">${btn('give','Dar dinero','p')}${btn('charge','Cobrar')}</div>${btn('salary','Pagar salida ('+money(G.salary)+')')}${btn('broke','Declarar bancarrota','d')}</section>`:'<section class="card">Todavía no hay jugadores activos.</section>',
       `<section class="card"><h2>Administrar</h2>${btn('undo','Deshacer último movimiento','',G.undo.length?'':'disabled')}
-<label>Pasar el banco a<select id="newbank">${opts(ids(G).filter(i=>i!==G.bank&&!G.players[i].out))}</select></label>${btn('pass','Pasar el rol')}</section>`,
+<label>Pasar el banco a<select id="newbank">${opts(ids(G).filter(i=>i!==G.bank&&!G.players[i].out))}</select></label>${btn('pass','Pasar el rol')}${btn('close','Cerrar sala para todos','d')}</section>`,
       debtsCard(G.debts)];
   }
   return [top,...main,
@@ -265,6 +295,10 @@ document.addEventListener('click',e=>{
   if(a==='create')return create();
   if(a==='join')return join();
   if(a==='leave')return leave();
+  if(a==='close'){
+    if(!b.dataset.ok){b.dataset.ok='1';b.textContent='Se borra todo. Toca otra vez';return}
+    return run(closeRoom,()=>toast('Sala cerrada'));
+  }
   if(a==='begin')return run(()=>change(g=>{g.status='play'},{bankOnly:true}));
   const to=$('to')&&$('to').value,amt=$('amt')&&Number($('amt').value),c=$('concept')?$('concept').value.trim():'';
   const bank={undoable:true,bankOnly:true};
@@ -300,10 +334,12 @@ async function boot(){
     uid=(await firebase.auth().signInAnonymously()).user.uid;
     db=firebase.database();
     db.ref('.info/connected').on('value',s=>{online=!!s.val();$('net').hidden=online});
+    db.ref('.info/serverTimeOffset').on('value',s=>{skew=Number(s.val())||0});
+    cleanUp();
     const saved=store.get();
     view=linkCode&&linkCode!==saved?'unirme':'inicio';
     if(saved&&view==='inicio'){
-      const room=(await db.ref('rooms/'+saved).once('value')).val();
+      const room=await fetchRoom(saved);
       if(room&&room.players&&room.players[uid])return watch(saved);
       store.set(null);
     }
