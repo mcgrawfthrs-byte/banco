@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Banco de mesa</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600&display=swap">
+<style>
+/* Una columna tipo celular: encabezado, pestañas y tarjetas de acción */
+:root{--bg:#eef4f1;--card:#fff;--fg:#14241f;--muted:#566b64;--line:#cfded7;--accent:#0b6b50;--on:#fff;--warn:#a8371f;--gold:#f4c95d;--goldink:#3a2c05}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0e1815;--card:#17241f;--fg:#e8f2ee;--muted:#9db3ab;--line:#2d403a;--accent:#4fcea2;--on:#062a1e;--warn:#ff9a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0e1815;--card:#17241f;--fg:#e8f2ee;--muted:#9db3ab;--line:#2d403a;--accent:#4fcea2;--on:#062a1e;--warn:#ff9a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--fg);font:15px/1.45 Inter,system-ui,sans-serif;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:14px 40px}
+main{max-width:430px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+h1,h2,.big{font-family:"Bricolage Grotesque",system-ui,sans-serif;margin:0;text-wrap:balance}
+h1{font-size:30px}h2{font-size:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.bill{background:var(--gold);color:var(--goldink);border-radius:14px;padding:16px;outline:2px dashed var(--goldink);outline-offset:-8px;text-align:center}
+.big{font-size:48px;font-variant-numeric:tabular-nums}
+button,input,select{font:inherit;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:11px 12px;min-width:0;width:100%}
+button{cursor:pointer;font-weight:600}
+button.p{background:var(--accent);border-color:var(--accent);color:var(--on)}
+button.d{color:var(--warn)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent)}
+label{display:flex;flex-direction:column;gap:4px;color:var(--muted);font-size:13px}
+label input,label select{color:var(--fg);font-size:16px}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+.li{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding-top:8px}
+.li b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.muted{color:var(--muted);font-size:13px}.warn{color:var(--warn)}
+.code{font-size:40px;letter-spacing:.15em;text-align:center}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));max-width:430px;margin:auto;background:var(--fg);color:var(--bg);padding:12px;border-radius:10px;text-align:center}
+#app>div{display:flex;flex-direction:column;gap:12px}#app>div:empty{display:none}
+body{margin:0}
+#net{background:var(--warn);color:var(--bg);padding:8px;border-radius:10px;text-align:center}
+#qr{align-self:center;background:#fff;padding:10px;line-height:0}
+</style>
+</head>
+<body>
+<div id="net" hidden>Sin conexión. Reconectando…</div>
+<main id="app"></main>
+<div id="toast" role="status" hidden></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const CONFIG={
+  apiKey:"AIzaSyA9zMizP7feb7GXCOnomZchpL8uhEem1KU",
+  authDomain:"banco-de-mesa-954e2.firebaseapp.com",
+  databaseURL:"https://banco-de-mesa-954e2-default-rtdb.firebaseio.com",
+  projectId:"banco-de-mesa-954e2",
+  storageBucket:"banco-de-mesa-954e2.firebasestorage.app",
+  messagingSenderId:"1062250680516",
+  appId:"1:1062250680516:web:9bd129ebf2c661cd05f991"
+};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money=n=>'$'+n.toLocaleString('es-MX');
+const store={get(){try{return localStorage.getItem('sala')}catch(e){return null}},set(v){try{v?localStorage.setItem('sala',v):localStorage.removeItem('sala')}catch(e){}}};
+const linkCode=(new URLSearchParams(location.search).get('j')||'').toUpperCase();
+let db,uid,ref,G,code='',view='cargando',fail='',online=false,busy=false,tab='cuenta',showAll=false,timer;
+
+function toast(t){const e=$('toast');e.textContent=t;e.hidden=false;clearTimeout(timer);timer=setTimeout(()=>e.hidden=true,3500)}
+
+/* Reglas del dinero. g es una copia de la partida. */
+function norm(g){
+  g.players=g.players||{};
+  for(const k of ['debts','log','undo'])g[k]=Object.values(g[k]||{});
+  return g;
+}
+const nameOf=(g,i)=>i==='B'?'Banco':g.players[i].name;
+const ids=g=>Object.keys(g.players).sort((a,b)=>g.players[a].n-g.players[b].n);
+const plays=(g,i)=>!!g.players[i]&&!g.players[i].out&&(g.bankPlays||i!==g.bank);
+function log(g,t,a,c=''){g.log.unshift({t,a,c});g.log.length=Math.min(g.log.length,50)}
+function receive(g,i,amt){
+  if(i==='B')return;
+  const p=g.players[i];p.bal+=amt;
+  let d;
+  while(p.bal>0&&(d=g.debts.find(x=>x.from===i))){
+    const x=Math.min(p.bal,d.amt);p.bal-=x;d.amt-=x;
+    if(!d.amt)g.debts.splice(g.debts.indexOf(d),1);
+    log(g,`${nameOf(g,i)} abonó deuda a ${nameOf(g,d.to)}`,x,d.c);
+    receive(g,d.to,x);
+  }
+}
+function transfer(g,from,to,amt,c=''){
+  if(!Number.isInteger(amt)||amt<=0)return 'Escribe una cantidad mayor a cero, sin centavos.';
+  if((from!=='B'&&!plays(g,from))||(to!=='B'&&!plays(g,to)))return 'Ese jugador ya no está activo.';
+  let paid=amt;
+  if(from!=='B'){
+    const p=g.players[from];
+    if(amt>p.bal){
+      if(g.mode==='bloquear')return `No alcanza: ${p.name} tiene ${money(p.bal)}.`;
+      paid=p.bal;
+      g.debts.push({from,to,amt:amt-paid,c});
+      log(g,`${p.name} quedó debiendo a ${nameOf(g,to)}`,amt-paid,c);
+    }
+    p.bal-=paid;
+  }
+  if(paid){log(g,`${nameOf(g,from)} pagó a ${nameOf(g,to)}`,paid,c);receive(g,to,paid)}
+}
+
+/* Cada cambio es una transacción: si dos pagan a la vez, ninguno se pierde */
+async function change(fn,{undoable=false,bankOnly=false}={}){
+  let err;
+  const res=await ref.transaction(cur=>{
+    err=undefined;
+    if(cur===null)return null;
+    const g=norm(cur);
+    if(bankOnly&&g.bank!==uid){err='Ya no eres el banco.';return}
+    const before=JSON.stringify({players:g.players,debts:g.debts,log:g.log});
+    err=fn(g);
+    if(err)return;
+    if(undoable)g.undo=g.undo.concat(before).slice(-5);
+    return g;
+  },undefined,false);
+  if(!err&&(!res.committed||!res.snapshot.val()))err='No se pudo guardar. Intenta de nuevo.';
+  return err;
+}
+async function run(task,ok){
+  if(busy)return;
+  if(!online)return toast('Sin conexión. Espera un momento.');
+  busy=true;document.body.style.cursor='wait';
+  document.querySelectorAll('button').forEach(b=>b.disabled=true);
+  toast('Enviando…');
+  let err;
+  try{err=await task()}catch(e){err='Falló el envío: '+e.message}
+  busy=false;document.body.style.cursor='';
+  $('toast').hidden=true;
+  render(true);
+  if(err)toast(err);
+  else if(ok)ok();
+}
+const done=()=>{for(const id of ['amt','concept'])if($(id))$(id).value='';toast('Listo')};
+
+function watch(c){
+  if(ref)ref.off();
+  code=c;ref=db.ref('rooms/'+c);
+  ref.on('value',s=>{
+    const v=s.val();
+    if(!v)return;
+    G=norm(v);
+    if(!G.players[uid])return;
+    store.set(code);
+    view=G.status==='play'?'juego':'sala';
+    render();
+  },e=>toast('Sin permiso para leer la partida. Revisa las reglas en Firebase.'));
+}
+function leave(){if(ref)ref.off();ref=null;G=null;store.set(null);view='inicio';render()}
+
+async function create(){
+  const host=$('host').value.trim(),start=Number($('start').value),salary=Number($('salary').value);
+  if(!host)return toast('Escribe tu nombre.');
+  if(!Number.isInteger(start)||!Number.isInteger(salary)||start<=0||salary<0)return toast('Revisa las cantidades: deben ser números enteros.');
+  const room={game:$('game').value,start,salary,mode:$('mode').value,bankPlays:$('role').value==='both',bank:uid,status:'lobby',players:{[uid]:{name:host,bal:start,out:false,n:Date.now()}}};
+  run(async()=>{
+    const abc='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    const c=Array.from({length:5},()=>abc[Math.floor(Math.random()*abc.length)]).join('');
+    const res=await db.ref('rooms/'+c).transaction(cur=>cur===null?room:undefined,undefined,false);
+    if(!res.committed)return 'No se pudo crear. Intenta de nuevo.';
+    watch(c);
+  });
+}
+function join(){
+  const c=$('code').value.trim().toUpperCase(),n=$('nm').value.trim();
+  if(!/^[A-Z0-9]{5}$/.test(c))return toast('El código tiene 5 letras o números.');
+  run(async()=>{
+    const r=db.ref('rooms/'+c);
+    const room=(await r.once('value')).val();
+    if(!room)return 'Ese código no existe. Revísalo.';
+    const mine=room.players&&room.players[uid];
+    if(!mine&&!n)return 'Escribe tu nombre.';
+    watch(c);
+    if(mine)return;
+    const err=await change(g=>{
+      if(Object.values(g.players).some(p=>p.name.toLowerCase()===n.toLowerCase()))return 'Ese nombre ya está en la partida.';
+      g.players[uid]={name:n,bal:g.start,out:false,n:Date.now()};
+      g.undo=[];
+    });
+    if(err){ref.off();ref=null}
+    return err;
+  });
+}
+
+const btn=(a,t,c='',x='')=>`<button class="${c}" data-a="${a}" ${x}>${t}</button>`;
+const opts=list=>list.map(j=>`<option value="${j}">${esc(nameOf(G,j))}</option>`).join('');
+const note=c=>c?`<small class="muted" style="display:block">${esc(c)}</small>`:'';
+const amountBox=()=>`<label>Cantidad<input id="amt" type="number" inputmode="numeric" min="1" step="1" placeholder="0"></label><div class="row">${[10,50,100,500].map(n=>btn('quick','+'+n,'',`data-n="${n}"`)).join('')}</div><label>Concepto (opcional)<input id="concept" maxlength="40" placeholder="Renta, carta, casa…"></label>`;
+const debtsCard=list=>list.length?`<section class="card"><h2>Deudas</h2>${list.map(d=>`<div class="li"><span>${esc(nameOf(G,d.from))} debe a ${esc(nameOf(G,d.to))}${note(d.c)}</span><b class="warn">${money(d.amt)}</b></div>`).join('')}</section>`:'';
+
+/* Cada pantalla es una lista de bloques; solo se redibuja el que cambia */
+const screens={
+cargando:()=>[`<h1>Banco de mesa</h1><p class="${fail?'warn':'muted'}">${fail?esc(fail):'Conectando…'}</p>`],
+inicio:()=>[`<h1>Banco de mesa</h1><p class="muted">El dinero de Turista y Monopoly, sin billetes.</p>${btn('go','Crear partida','p','data-v="crear"')}${btn('go','Unirme a una partida','','data-v="unirme"')}`],
+crear:()=>[`<h1>Crear partida</h1><section class="card">
+<label>Tu nombre<input id="host" maxlength="14"></label>
+<label>Juego<select id="game"><option>Monopoly</option><option>Turista</option></select></label>
+<div class="row"><label>Dinero inicial<input id="start" type="number" inputmode="numeric" value="1500"></label><label>Pago por salida<input id="salary" type="number" inputmode="numeric" value="200"></label></div>
+<label>Tu papel<select id="role"><option value="both">Banco y jugador</option><option value="bank">Solo banco</option></select></label>
+<label>Si a alguien no le alcanza<select id="mode"><option value="deuda">Queda en deuda (se cobra sola)</option><option value="bloquear">Bloquear el pago</option></select></label>
+</section>${btn('create','Crear partida','p')}${btn('go','Volver','','data-v="inicio"')}`],
+unirme:()=>[`<h1>Unirme</h1><section class="card">
+<label>Código de la partida<input id="code" maxlength="5" autocapitalize="characters" value="${esc(linkCode)}"></label>
+<label>Tu nombre<input id="nm" maxlength="14"></label></section>${btn('join','Entrar','p')}${btn('go','Volver','','data-v="inicio"')}`],
+sala:()=>[
+  `<h1>Sala de espera</h1><section class="card"><span class="muted">${esc(G.game)}. Código de la partida</span><div class="big code">${code}</div><div id="qr"></div><span class="muted">Escanea el QR o abre la app y escribe el código.</span></section>`,
+  `<section class="card"><h2>Jugadores conectados</h2>${ids(G).map(i=>`<div class="li"><span>${esc(G.players[i].name)}</span><span class="muted">${i===G.bank?(G.bankPlays?'Banco y jugador':'Banco'):'Jugador'}</span></div>`).join('')}</section>`,
+  G.bank===uid?btn('begin','Empezar','p'):'<p class="muted">Esperando a que el banco empiece.</p>',
+  btn('leave','Salir','d')],
+juego(){
+  const p=G.players[uid],isBank=uid===G.bank;
+  if(!isBank)tab='cuenta';else if(!G.bankPlays)tab='banco';
+  const top=`<div class="muted">${esc(p.name)}${isBank?' (banco)':''}. Partida ${code}</div>`+(isBank&&G.bankPlays?`<div class="row">${btn('tab','Mi cuenta','',`data-v="cuenta" aria-pressed="${tab==='cuenta'}"`)}${btn('tab','Banco','',`data-v="banco" aria-pressed="${tab==='banco'}"`)}</div>`:'');
+  let main;
+  if(tab==='cuenta'){
+    main=[
+      `<div class="bill"><div>${esc(p.name)}</div><div class="big">${money(p.bal)}</div>${p.out?'<div>En bancarrota</div>':''}</div>`,
+      p.out?'':`<section class="card"><h2>Pagar</h2><label>A quién<select id="to"><option value="B">Banco</option>${opts(ids(G).filter(i=>i!==uid&&plays(G,i)))}</select></label>${amountBox()}${btn('pay','Pagar','p')}</section>`,
+      debtsCard(G.debts.filter(d=>d.from===uid||d.to===uid))];
+  }else{
+    const list=ids(G).filter(i=>plays(G,i));
+    main=[
+      list.length?`<section class="card"><h2>Banco</h2><label>Jugador<select id="to">${opts(list)}</select></label>${amountBox()}
+<div class="row">${btn('give','Dar dinero','p')}${btn('charge','Cobrar')}</div>${btn('salary','Pagar salida ('+money(G.salary)+')')}${btn('broke','Declarar bancarrota','d')}</section>`:'<section class="card">Todavía no hay jugadores activos.</section>',
+      `<section class="card"><h2>Administrar</h2>${btn('undo','Deshacer último movimiento','',G.undo.length?'':'disabled')}
+<label>Pasar el banco a<select id="newbank">${opts(ids(G).filter(i=>i!==G.bank&&!G.players[i].out))}</select></label>${btn('pass','Pasar el rol')}</section>`,
+      debtsCard(G.debts)];
+  }
+  return [top,...main,
+    btn('all',showAll?'Ocultar saldos':'Ver saldos de todos','',`aria-expanded="${showAll}"`),
+    showAll?`<section class="card">${ids(G).filter(i=>G.bankPlays||i!==G.bank).map(i=>`<div class="li"><span>${esc(G.players[i].name)}${G.players[i].out?' (fuera)':''}</span><b>${money(G.players[i].bal)}</b></div>`).join('')}</section>`:'',
+    `<section class="card"><h2>Historial</h2>${G.log.length?G.log.slice(0,20).map(l=>`<div class="li"><span>${esc(l.t)}${note(l.c)}</span><b>${l.a?money(l.a):''}</b></div>`).join(''):'<span class="muted">Aquí aparecerá cada pago.</span>'}</section>`,
+    btn('leave','Salir de la partida','d')];
+}
+};
+let shown='';
+function render(force){
+  const app=$('app'),parts=screens[view](),key=view+(view==='juego'?tab:'');
+  const fresh=key!==shown;
+  if(fresh){app.innerHTML='';shown=key;scrollTo(0,0)}
+  parts.forEach((html,i)=>{
+    let el=app.children[i];
+    if(!el){el=document.createElement('div');app.appendChild(el)}
+    if(el.html===html&&!force)return;
+    const keep=[...el.querySelectorAll('input,select')].map(x=>[x.id,x.value]);
+    el.innerHTML=html;el.html=html;
+    keep.forEach(([id,v])=>{const x=$(id);if(x&&(x.tagName!=='SELECT'||[...x.options].some(o=>o.value===v)))x.value=v});
+  });
+  while(app.children.length>parts.length)app.lastChild.remove();
+  const q=$('qr');
+  if(q&&!q.firstChild&&window.QRCode)new QRCode(q,{text:location.origin+location.pathname+'?j='+code,width:180,height:180});
+}
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-a]');if(!b||busy)return;
+  const a=b.dataset.a,v=b.dataset.v;
+  if(a==='go'){view=v;return render()}
+  if(a==='tab'){tab=v;return render()}
+  if(a==='all'){showAll=!showAll;return render()}
+  if(a==='quick'){$('amt').value=Number($('amt').value)+Number(b.dataset.n);return}
+  if(a==='create')return create();
+  if(a==='join')return join();
+  if(a==='leave')return leave();
+  if(a==='begin')return run(()=>change(g=>{g.status='play'},{bankOnly:true}));
+  const to=$('to')&&$('to').value,amt=$('amt')&&Number($('amt').value),c=$('concept')?$('concept').value.trim():'';
+  const bank={undoable:true,bankOnly:true};
+  if(a==='pay')return run(()=>change(g=>transfer(g,uid,to,amt,c),{undoable:true}),done);
+  if(a==='give')return run(()=>change(g=>transfer(g,'B',to,amt,c),bank),done);
+  if(a==='charge')return run(()=>change(g=>transfer(g,to,'B',amt,c),bank),done);
+  if(a==='salary')return run(()=>change(g=>g.salary?transfer(g,'B',to,g.salary,'Pago de salida'):'El pago de salida está en cero.',bank),done);
+  if(a==='broke'){
+    if(b.dataset.ok!==to){b.dataset.ok=to;b.textContent=`¿Bancarrota de ${nameOf(G,to)}? Toca otra vez`;return}
+    return run(()=>change(g=>{
+      if(!plays(g,to))return 'Ese jugador ya no está activo.';
+      g.players[to].out=true;g.players[to].bal=0;
+      g.debts=g.debts.filter(d=>d.from!==to&&d.to!==to);
+      log(g,nameOf(g,to)+' quedó en bancarrota',0);
+    },bank),done);
+  }
+  if(a==='undo')return run(()=>change(g=>{
+    if(!g.undo.length)return 'No hay nada que deshacer.';
+    const old=norm(JSON.parse(g.undo.pop()));
+    g.players=old.players;g.debts=old.debts;g.log=old.log;
+  },{bankOnly:true}),()=>toast('Movimiento deshecho'));
+  if(a==='pass'){
+    const n=$('newbank').value;
+    if(!n)return toast('No hay a quién pasarle el banco.');
+    return run(()=>change(g=>{g.bank=n;g.undo=[]},{bankOnly:true}),()=>toast('Listo, pasaste el banco'));
+  }
+});
+
+async function boot(){
+  render();
+  try{
+    firebase.initializeApp(CONFIG);
+    uid=(await firebase.auth().signInAnonymously()).user.uid;
+    db=firebase.database();
+    db.ref('.info/connected').on('value',s=>{online=!!s.val();$('net').hidden=online});
+    const saved=store.get();
+    view=linkCode&&linkCode!==saved?'unirme':'inicio';
+    if(saved&&view==='inicio'){
+      const room=(await db.ref('rooms/'+saved).once('value')).val();
+      if(room&&room.players&&room.players[uid])return watch(saved);
+      store.set(null);
+    }
+  }catch(e){fail='No se pudo conectar. Revisa tu internet y recarga. Detalle: '+e.message}
+  render();
+}
+boot();
+</script>
+</body>
+</html>
